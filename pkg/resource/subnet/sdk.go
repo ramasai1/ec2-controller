@@ -141,6 +141,7 @@ func (rm *resourceManager) sdkFind(
 		}
 		if elem.Ipv6CidrBlockAssociationSet != nil {
 			f9 := []*svcapitypes.SubnetIPv6CIDRBlockAssociation{}
+			var ipv6CidrBlock *string = nil
 			for _, f9iter := range elem.Ipv6CidrBlockAssociationSet {
 				f9elem := &svcapitypes.SubnetIPv6CIDRBlockAssociation{}
 				if f9iter.AssociationId != nil {
@@ -153,6 +154,10 @@ func (rm *resourceManager) sdkFind(
 					f9elemf2 := &svcapitypes.SubnetCIDRBlockState{}
 					if f9iter.Ipv6CidrBlockState.State != "" {
 						f9elemf2.State = aws.String(string(f9iter.Ipv6CidrBlockState.State))
+						if f9iter.Ipv6CidrBlockState.State == svcsdktypes.SubnetCidrBlockStateCodeAssociated ||
+							f9iter.Ipv6CidrBlockState.State == svcsdktypes.SubnetCidrBlockStateCodeAssociating {
+							ipv6CidrBlock = f9iter.Ipv6CidrBlock
+						}
 					}
 					if f9iter.Ipv6CidrBlockState.StatusMessage != nil {
 						f9elemf2.StatusMessage = f9iter.Ipv6CidrBlockState.StatusMessage
@@ -162,7 +167,9 @@ func (rm *resourceManager) sdkFind(
 				f9 = append(f9, f9elem)
 			}
 			ko.Status.IPv6CIDRBlockAssociationSet = f9
+			ko.Spec.IPv6CIDRBlock = ipv6CidrBlock
 		} else {
+			ko.Spec.IPv6CIDRBlock = nil
 			ko.Status.IPv6CIDRBlockAssociationSet = nil
 		}
 		if elem.Ipv6Native != nil {

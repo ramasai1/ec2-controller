@@ -16,14 +16,14 @@ package subnet
 import (
 	"context"
 
+	svcapitypes "github.com/aws-controllers-k8s/ec2-controller/apis/v1alpha1"
+	"github.com/aws-controllers-k8s/ec2-controller/pkg/tags"
 	ackcompare "github.com/aws-controllers-k8s/runtime/pkg/compare"
 	ackrtlog "github.com/aws-controllers-k8s/runtime/pkg/runtime/log"
 	ackutils "github.com/aws-controllers-k8s/runtime/pkg/util"
 	svcsdk "github.com/aws/aws-sdk-go-v2/service/ec2"
 	svcsdktypes "github.com/aws/aws-sdk-go-v2/service/ec2/types"
 	"github.com/aws/aws-sdk-go/aws"
-
-	"github.com/aws-controllers-k8s/ec2-controller/pkg/tags"
 )
 
 func (rm *resourceManager) customUpdateSubnet(
@@ -109,6 +109,12 @@ func (rm *resourceManager) customUpdateSubnet(
 			return nil, err
 		}
 	}
+	if delta.DifferentAt("Spec.IPv6CIDRBlock") {
+		rlog.Info("RAMAPRINT: about to make changes to IPv6CIDRBlock associations for subnet", "subnet", desired.ko.Name)
+		if err = rm.updateSubnetCidrBlockAssociation(ctx, desired, updated); err != nil {
+			return nil, err
+		}
+	}
 
 	return updated, nil
 }
@@ -178,6 +184,98 @@ func (rm *resourceManager) updateSubnetAttribute(
 		return err
 	}
 
+	return nil
+}
+
+func (rm *resourceManager) updateSubnetCidrBlockAssociation(
+	ctx context.Context,
+	desired *resource,
+	updated *resource,
+) (err error) {
+	rlog := ackrtlog.FromContext(ctx)
+	exit := rlog.Trace("rm.updateSubnetCidrBlockAssociation")
+	defer func(err error) {
+		exit(err)
+	}(err)
+
+	if desired.ko.Spec.IPv6CIDRBlock != nil && len(desired.ko.Status.IPv6CIDRBlockAssociationSet) == 0 {
+		return rm.associateSubnetCidrBlock(ctx, desired, updated)
+	} else if desired.ko.Spec.IPv6CIDRBlock == nil && len(desired.ko.Status.IPv6CIDRBlockAssociationSet) > 0 {
+		return rm.disassociateSubnetCidrBlock(ctx, desired, updated)
+	}
+
+	return nil
+}
+
+func (rm *resourceManager) associateSubnetCidrBlock(
+	ctx context.Context,
+	desired *resource,
+	updated *resource,
+) (err error) {
+	rlog := ackrtlog.FromContext(ctx)
+	exit := rlog.Trace("rm.associateSubnetCidrBlock")
+	defer func(err error) {
+		exit(err)
+	}(err)
+
+	input := &svcsdk.AssociateSubnetCidrBlockInput{
+		SubnetId:      desired.ko.Status.SubnetID,
+		Ipv6CidrBlock: desired.ko.Spec.IPv6CIDRBlock,
+	}
+
+	output, err := rm.sdkapi.AssociateSubnetCidrBlock(ctx, input)
+	rm.metrics.RecordAPICall("UPDATE", "AssociateSubnetCidrBlock", err)
+	if err != nil {
+		return err
+	}
+
+	updated.ko.Status.IPv6CIDRBlockAssociationSet = []*svcapitypes.SubnetIPv6CIDRBlockAssociation{
+		{
+			AssociationID: output.Ipv6CidrBlockAssociation.AssociationId,
+			IPv6CIDRBlock: output.Ipv6CidrBlockAssociation.Ipv6CidrBlock,
+			IPv6CIDRBlockState: &svcapitypes.SubnetCIDRBlockState{
+				State: aws.String(string(output.Ipv6CidrBlockAssociation.Ipv6CidrBlockState.State)),
+				StatusMessage: output.Ipv6CidrBlockAssociation.Ipv6CidrBlockState.StatusMessage,
+			},
+		},
+	}
+
+	return nil
+}
+
+func (rm *resourceManager) disassociateSubnetCidrBlock(
+	ctx context.Context,
+	desired *resource,
+	updated *resource,
+) (err error) {
+	rlog := ackrtlog.FromContext(ctx)
+	exit := rlog.Trace("rm.disassociateSubnetCidrBlock")
+	defer func(err error) {
+		exit(err)
+	}(err)
+
+	var associationID *string = nil
+	for _, s := range desired.ko.Status.IPv6CIDRBlockAssociationSet {
+		if *s.IPv6CIDRBlockState.State == string(svcapitypes.SubnetCIDRBlockStateCode_associated) ||
+			*s.IPv6CIDRBlockState.State == string(svcapitypes.SubnetCIDRBlockStateCode_associating) {
+			associationID = s.AssociationID
+		}
+	}
+	if associationID == nil {
+		return nil
+	}
+
+	input := &svcsdk.DisassociateSubnetCidrBlockInput{
+		AssociationId: associationID,
+	}
+
+	_, err = rm.sdkapi.DisassociateSubnetCidrBlock(ctx, input)
+	rm.metrics.RecordAPICall("UPDATE", "DisassociateSubnetCidrBlock", err)
+	if err != nil {
+		return err
+	}
+
+	updated.ko.Status.IPv6CIDRBlockAssociationSet = nil
 	return nil
 }
 
